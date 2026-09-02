@@ -1,0 +1,376 @@
+// HAT Asset Lifecycle Hub — Prisma schema
+// Target: Supabase PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  it_admin
+  hr
+  finance
+  manager
+  employee
+}
+
+enum EmploymentStatus {
+  active
+  transferred
+  resigned
+}
+
+enum AssetStatus {
+  available
+  assigned
+  repair
+  lost
+  disposed
+  reserved
+}
+
+enum ConditionGrade {
+  new
+  good
+  fair
+  damaged
+}
+
+enum AssignmentReason {
+  onboarding
+  replacement
+  transfer
+  temporary
+  loan
+}
+
+enum AssetEventType {
+  imported
+  received_stock
+  assigned
+  returned
+  transferred
+  repair_started
+  repair_completed
+  lost
+  disposed
+  edited
+}
+
+enum RepairStatus {
+  reported
+  sent_to_vendor
+  in_progress
+  completed
+  cancelled
+}
+
+enum HrRequestType {
+  onboarding
+  transfer
+  offboarding
+}
+
+enum HrRequestStatus {
+  draft
+  submitted
+  in_progress
+  completed
+  cancelled
+}
+
+enum ReturnProgress {
+  pending_it_return
+  partially_returned
+  returned_complete
+  exception
+}
+
+enum ChecklistItemStatus {
+  pending
+  returned
+  lost
+  damaged
+  waived
+}
+
+// ---------------------------------------------------------------------------
+// Access control
+// ---------------------------------------------------------------------------
+
+/// Application account. In Supabase deployments `supabaseUserId` links to auth.users.id.
+model AppUser {
+  id             String    @id @default(uuid()) @db.Uuid
+  email          String    @unique
+  fullName       String    @map("full_name")
+  role           UserRole  @default(employee)
+  employeeId     String?   @map("employee_id") @db.Uuid
+  supabaseUserId String?   @unique @map("supabase_user_id") @db.Uuid
+  isActive       Boolean   @default(true) @map("is_active")
+  lastLoginAt    DateTime? @map("last_login_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  employee Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+
+  @@index([role])
+  @@map("app_users")
+}
+
+// ---------------------------------------------------------------------------
+// Core domain
+// ---------------------------------------------------------------------------
+
+model Employee {
+  id               String           @id @default(uuid()) @db.Uuid
+  employeeCode     String           @unique @map("employee_code")
+  fullName         String           @map("full_name")
+  email            String?          @unique
+  department       String?
+  costCenter       String?          @map("cost_center")
+  managerName      String?          @map("manager_name")
+  employmentStatus EmploymentStatus @default(active) @map("employment_status")
+  startDate        DateTime?        @map("start_date") @db.Date
+  lastWorkingDate  DateTime?        @map("last_working_date") @db.Date
+  jobTitle         String?          @map("job_title")
+  location         String?
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  assetsHeld  Asset[]           @relation("CurrentHolder")
+  assignments AssetAssignment[]
+  hrRequests  HrRequest[]
+  accounts    AppUser[]
+
+  @@index([department])
+  @@index([costCenter])
+  @@index([employmentStatus])
+  @@map("employees")
+}
+
+model Asset {
+  id                  String         @id @default(uuid()) @db.Uuid
+  assetTag            String         @unique @map("asset_tag")
+  serialNumber        String?        @map("serial_number")
+  category            String
+  subcategory         String?
+  brand               String?
+  model               String?
+  specification       String?
+  purchaseDate        DateTime?      @map("purchase_date") @db.Date
+  purchasePrice       Decimal?       @map("purchase_price") @db.Decimal(14, 2)
+  currency            String         @default("THB")
+  warrantyExpiryDate  DateTime?      @map("warranty_expiry_date") @db.Date
+  supplier            String?
+  financeAssetNumber  String?        @map("finance_asset_number")
+  currentStatus       AssetStatus    @default(available) @map("current_status")
+  conditionGrade      ConditionGrade @default(good) @map("condition_grade")
+  currentEmployeeId   String?        @map("current_employee_id") @db.Uuid
+  currentDepartment   String?        @map("current_department")
+  currentCostCenter   String?        @map("current_cost_center")
+  topdeskId           String?        @unique @map("topdesk_id")
+  notes               String?
+  importedAt          DateTime?      @map("imported_at")
+  importBatchId       String?        @map("import_batch_id") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at")
+  updatedAt           DateTime       @updatedAt @map("updated_at")
+
+  currentEmployee Employee?          @relation("CurrentHolder", fields: [currentEmployeeId], references: [id], onDelete: SetNull)
+  importBatch     ImportBatch?       @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
+  assignments     AssetAssignment[]
+  events          AssetEvent[]
+  repairs         Repair[]
+  checklistItems  HrChecklistItem[]
+
+  @@index([serialNumber])
+  @@index([category])
+  @@index([currentStatus])
+  @@index([currentEmployeeId])
+  @@index([currentCostCenter])
+  @@index([warrantyExpiryDate])
+  @@map("assets")
+}
+
+/// Immutable handover history. Rows are closed by setting `returnedAt`, never overwritten.
+model AssetAssignment {
+  id                  String           @id @default(uuid()) @db.Uuid
+  assetId             String           @map("asset_id") @db.Uuid
+  employeeId          String           @map("employee_id") @db.Uuid
+  assignedAt          DateTime         @default(now()) @map("assigned_at")
+  returnedAt          DateTime?        @map("returned_at")
+  assignmentReason    AssignmentReason @default(onboarding) @map("assignment_reason")
+  handoverCondition   ConditionGrade?  @map("handover_condition")
+  returnCondition     ConditionGrade?  @map("return_condition")
+  accessoriesGiven    Json?            @map("accessories_given")
+  accessoriesReturned Json?            @map("accessories_returned")
+  signedByEmployeeAt  DateTime?        @map("signed_by_employee_at")
+  signedByItAt        DateTime?        @map("signed_by_it_at")
+  receivedByItAt      DateTime?        @map("received_by_it_at")
+  notes               String?
+  createdBy           String?          @map("created_by")
+  createdAt           DateTime         @default(now()) @map("created_at")
+
+  asset    Asset    @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@index([employeeId])
+  @@index([returnedAt])
+  @@map("asset_assignments")
+}
+
+/// Append-only audit trail.
+model AssetEvent {
+  id            String         @id @default(uuid()) @db.Uuid
+  assetId       String         @map("asset_id") @db.Uuid
+  eventType     AssetEventType @map("event_type")
+  eventAt       DateTime       @default(now()) @map("event_at")
+  previousValue Json?          @map("previous_value")
+  newValue      Json?          @map("new_value")
+  performedBy   String?        @map("performed_by")
+  remarks       String?
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId, eventAt])
+  @@index([eventType])
+  @@map("asset_events")
+}
+
+model Repair {
+  id               String       @id @default(uuid()) @db.Uuid
+  assetId          String       @map("asset_id") @db.Uuid
+  ticketReference  String?      @map("ticket_reference")
+  vendor           String?
+  issueDescription String?      @map("issue_description")
+  repairStatus     RepairStatus @default(reported) @map("repair_status")
+  sentDate         DateTime?    @map("sent_date") @db.Date
+  returnedDate     DateTime?    @map("returned_date") @db.Date
+  repairCost       Decimal?     @map("repair_cost") @db.Decimal(14, 2)
+  repairNotes      String?      @map("repair_notes")
+  createdBy        String?      @map("created_by")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  asset Asset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([assetId])
+  @@index([repairStatus])
+  @@map("repairs")
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+model ImportBatch {
+  id             String   @id @default(uuid()) @db.Uuid
+  sourceFileName String   @map("source_file_name")
+  sourceSheet    String?  @map("source_sheet")
+  importedBy     String?  @map("imported_by")
+  importedAt     DateTime @default(now()) @map("imported_at")
+  totalRows      Int      @default(0) @map("total_rows")
+  successfulRows Int      @default(0) @map("successful_rows")
+  failedRows     Int      @default(0) @map("failed_rows")
+  createdRows    Int      @default(0) @map("created_rows")
+  updatedRows    Int      @default(0) @map("updated_rows")
+  mappingConfig  Json?    @map("mapping_config")
+  errorReport    Json?    @map("error_report")
+
+  assets Asset[]
+
+  @@map("import_batches")
+}
+
+// ---------------------------------------------------------------------------
+// Asset kit templates
+// ---------------------------------------------------------------------------
+
+model AssetKit {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  jobTitle    String?  @map("job_title")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  items      AssetKitItem[]
+  hrRequests HrRequest[]
+
+  @@map("asset_kits")
+}
+
+model AssetKitItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  kitId       String  @map("kit_id") @db.Uuid
+  category    String
+  subcategory String?
+  quantity    Int     @default(1)
+  isMandatory Boolean @default(true) @map("is_mandatory")
+  notes       String?
+
+  kit AssetKit @relation(fields: [kitId], references: [id], onDelete: Cascade)
+
+  @@index([kitId])
+  @@map("asset_kit_items")
+}
+
+// ---------------------------------------------------------------------------
+// HR lifecycle
+// ---------------------------------------------------------------------------
+
+model HrRequest {
+  id              String          @id @default(uuid()) @db.Uuid
+  requestType     HrRequestType   @map("request_type")
+  employeeId      String          @map("employee_id") @db.Uuid
+  status          HrRequestStatus @default(submitted)
+  effectiveDate   DateTime?       @map("effective_date") @db.Date
+  lastWorkingDate DateTime?       @map("last_working_date") @db.Date
+  fromDepartment  String?         @map("from_department")
+  toDepartment    String?         @map("to_department")
+  fromCostCenter  String?         @map("from_cost_center")
+  toCostCenter    String?         @map("to_cost_center")
+  assetKitId      String?         @map("asset_kit_id") @db.Uuid
+  returnProgress  ReturnProgress? @map("return_progress")
+  notes           String?
+  createdBy       String?         @map("created_by")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  employee Employee          @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  assetKit AssetKit?         @relation(fields: [assetKitId], references: [id], onDelete: SetNull)
+  items    HrChecklistItem[]
+
+  @@index([requestType, status])
+  @@index([employeeId])
+  @@map("hr_requests")
+}
+
+/// One line of an onboarding preparation list or an offboarding return checklist.
+model HrChecklistItem {
+  id          String              @id @default(uuid()) @db.Uuid
+  requestId   String              @map("request_id") @db.Uuid
+  assetId     String?             @map("asset_id") @db.Uuid
+  category    String
+  description String?
+  quantity    Int                 @default(1)
+  status      ChecklistItemStatus @default(pending)
+  resolvedAt  DateTime?           @map("resolved_at")
+  remarks     String?
+
+  request HrRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  asset   Asset?    @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  @@index([requestId])
+  @@map("hr_checklist_items")
+}
